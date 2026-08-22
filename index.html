@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>NanoDrive-64 Controller</title>
+<style>
+  body{background:#111;color:#eee;font-family:sans-serif;text-align:center;touch-action:none;margin:0;padding:20px;}
+  #throttle{-webkit-appearance:slider-vertical;width:60px;height:220px;}
+  #status{margin-top:10px;font-size:14px;color:#8f8;}
+  button{padding:14px 28px;font-size:16px;margin-top:16px;border-radius:8px;background:#2563eb;color:#fff;border:none;}
+  button:disabled{background:#444;}
+  .val{font-size:20px;font-weight:bold;color:#8cf;}
+</style>
+</head>
+<body>
+<h2>NanoDrive-64 Controller</h2>
+<button id="connectBtn">Connect ke NanoDrive64</button>
+<div id="status">Belum terhubung</div>
+
+<div>
+  <input type="range" id="throttle" min="-255" max="255" value="0" orient="vertical">
+</div>
+<p>Throttle: <span class="val" id="tval">0</span></p>
+
+<button id="tiltBtn">Aktifkan Tilt Steering</button>
+<p>Steering: <span class="val" id="sval">0</span></p>
+
+<script>
+const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const CHAR_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+let bleCharacteristic = null;
+let steering = 0;
+
+const statusEl = document.getElementById('status');
+const throttleEl = document.getElementById('throttle');
+const connectBtn = document.getElementById('connectBtn');
+
+connectBtn.addEventListener('click', async () => {
+  try {
+    statusEl.innerText = 'Mencari device...';
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'NanoDrive64' }],
+      optionalServices: [SERVICE_UUID]
+    });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    bleCharacteristic = await service.getCharacteristic(CHAR_UUID);
+    statusEl.innerText = 'Terhubung!';
+    connectBtn.innerText = 'Terhubung ke NanoDrive64';
+    connectBtn.disabled = true;
+
+    device.addEventListener('gattserverdisconnected', () => {
+      statusEl.innerText = 'Terputus - klik Connect lagi';
+      connectBtn.innerText = 'Connect ke NanoDrive64';
+      connectBtn.disabled = false;
+      bleCharacteristic = null;
+    });
+  } catch (e) {
+    statusEl.innerText = 'Gagal connect: ' + e;
+  }
+});
+
+throttleEl.addEventListener('input', () => {
+  document.getElementById('tval').innerText = throttleEl.value;
+});
+throttleEl.addEventListener('touchend', () => {
+  throttleEl.value = 0;
+  document.getElementById('tval').innerText = 0;
+});
+
+document.getElementById('tiltBtn').addEventListener('click', () => {
+  if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then(s => { if (s === 'granted') startTilt(); });
+  } else {
+    startTilt();
+  }
+});
+
+function startTilt() {
+  window.addEventListener('deviceorientation', e => {
+    let gamma = e.gamma || 0;
+    let clamped = Math.max(-45, Math.min(45, gamma));
+    steering = Math.round((clamped / 45) * 255);
+    document.getElementById('sval').innerText = steering;
+  });
+}
+
+async function sendControl() {
+  if (!bleCharacteristic) return;
+  const msg = 'T:' + throttleEl.value + ',S:' + steering;
+  const encoder = new TextEncoder();
+  try {
+    await bleCharacteristic.writeValueWithoutResponse(encoder.encode(msg));
+  } catch (e) {
+    console.log('Gagal kirim:', e);
+  }
+}
+setInterval(sendControl, 120);
+</script>
+</body>
+</html>
