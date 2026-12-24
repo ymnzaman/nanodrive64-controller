@@ -25,10 +25,30 @@ const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX='6e400002-b5a3-f393-e0a
 const MAX=45, $=id=>document.getElementById(id);
 
 // Response shaping — tune these to taste
-const DEADBAND  = 4;    // degrees of tilt near centre that are ignored entirely
+const DEADBAND  = 2;    // degrees of tilt near centre that are ignored entirely
 const TILT_SPAN = 30;   // degrees of phone tilt that map to full steering lock
-const EXPO      = 1.7;  // >1 softens response near centre; 1 = linear; higher = gentler
-const SMOOTH    = 0.15; // low-pass coefficient; lower = smoother but slower to respond
+const EXPO      = 1.4;  // >1 softens response near centre; 1 = linear; higher = gentler
+
+// One Euro Filter (Casiez et al., 2012): adapts its cutoff to signal speed —
+// heavy smoothing while nearly still (kills hand tremor), light smoothing
+// during fast movement (keeps sharp manoeuvres responsive).
+const MINCUTOFF = 1.0;  // baseline cutoff (Hz) at rest; lower = smoother but more lag when still
+const BETA      = 4.0;  // how fast the cutoff rises with speed; higher = snappier on quick turns
+function makeOneEuro(mincutoff, beta, dcutoff=1.0){
+  let xPrev=null, dxPrev=0, tPrev=null;
+  const alpha=(cutoff,dt)=>{ const tau=1/(2*Math.PI*cutoff); return 1/(1+tau/dt); };
+  return (x,t)=>{
+    if(xPrev===null){xPrev=x; tPrev=t; return x;}
+    const dt=Math.max((t-tPrev)/1000,0.001);
+    tPrev=t;
+    const dx=(x-xPrev)/dt;
+    dxPrev+=alpha(dcutoff,dt)*(dx-dxPrev);
+    const cutoff=mincutoff+beta*Math.abs(dxPrev);
+    xPrev+=alpha(cutoff,dt)*(x-xPrev);
+    return xPrev;
+  };
+}
+const filterTilt=makeOneEuro(MINCUTOFF,BETA);
 
 let rx=null, busy=false, raw=null, zero=null, angle=0, lastMotion=0, motionSeen=false;
 const say=t=>$('status').textContent=t;
@@ -50,8 +70,8 @@ function onMotion(e){
   raw=Math.atan2(g.x,g.y)*180/Math.PI;
   if(zero===null)zero=raw;
   const d=((zero-raw+540)%360)-180;                  // positive = turned right
-  const target=shape(d);
-  angle+=SMOOTH*(target-angle);                      // low-pass filter towards the shaped target
+  const dFiltered=filterTilt(d,e.timeStamp);         // speed-adaptive smoothing
+  angle=shape(dFiltered);
   lastMotion=Date.now();
   $('wheel').style.transform=`rotate(${angle}deg)`;
   $('out').textContent=Math.round(angle)+'°';
