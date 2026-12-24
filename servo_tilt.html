@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NanoDrive-64 tilt steering</title>
+<style>
+:root{--bg:#e7ebee;--panel:#fff;--ink:#14202b;--go:#c98f00;--line:#9aa8b4}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17212b;--panel:#243241;--ink:#eef3f6;--go:#f0b21a;--line:#54687b}}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom);box-sizing:border-box;text-align:center;user-select:none}
+button{font:inherit;color:inherit;background:var(--panel);border:2px solid var(--line);border-radius:10px;padding:10px 14px;margin:4px}
+svg{width:min(45vmin,240px);fill:none;stroke:var(--go);stroke-width:7}
+output{font-size:2rem;font-weight:600}
+#debug{font-size:.8rem;opacity:.65}
+</style>
+</head>
+<body>
+<div id="status" role="status">Not connected</div>
+<svg id="wheel" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><path d="M6 50H94M50 50V94"/></svg>
+<output id="out">0°</output>
+<div><button id="connect">Connect car</button><button id="zero">Set centre</button></div>
+<div id="debug">Sensor: waiting for data…</div>
+<script>
+const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const MAX=45, $=id=>document.getElementById(id);
+let rx=null, busy=false, raw=null, zero=null, angle=0, lastMotion=0, motionSeen=false;
+const say=t=>$('status').textContent=t;
+
+function onMotion(e){
+  const g=e.accelerationIncludingGravity;
+  if(!g||g.x===null||Math.hypot(g.x,g.y)<3){
+    $('debug').textContent='Sensor: receiving events, but reading is too flat/weak. Hold the phone more upright.';
+    return;
+  }
+  motionSeen=true;
+  raw=Math.atan2(g.x,g.y)*180/Math.PI;
+  if(zero===null)zero=raw;
+  const d=((zero-raw+540)%360)-180;                  // positive = turned right
+  angle+=0.3*(Math.max(-MAX,Math.min(MAX,d))-angle); // smoothing filter
+  lastMotion=Date.now();
+  $('wheel').style.transform=`rotate(${angle}deg)`;
+  $('out').textContent=Math.round(angle)+'°';
+  $('debug').textContent=`Sensor: raw ${raw.toFixed(0)}°, centre ${zero.toFixed(0)}°`;
+}
+
+$('connect').onclick=async()=>{
+  try{
+    if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission){
+      if(await DeviceMotionEvent.requestPermission()!=='granted'){say('Motion access denied');return;}
+    }
+    window.addEventListener('devicemotion',onMotion);
+    setTimeout(()=>{ if(!motionSeen) $('debug').textContent='Sensor: no devicemotion events received at all. Check the browser\'s motion/orientation permission for this site, and that Bluetooth/location permission is granted to the app.'; },3000);
+    if(!navigator.bluetooth){say('Web Bluetooth unavailable. Use Chrome over HTTPS.');return;}
+    const device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]}]});
+    device.addEventListener('gattserverdisconnected',()=>{rx=null;say('Disconnected. Tap Connect car.');});
+    say('Connecting…');
+    const server=await device.gatt.connect();
+    rx=await (await server.getPrimaryService(SERVICE)).getCharacteristic(RX);
+    say('Connected. Hold the phone upright, then tap Set centre.');
+  }catch(e){say('Connection failed: '+e.message);}
+};
+$('zero').onclick=()=>{
+  if(raw===null){say('No sensor reading yet — tilt the phone upright first, then tap Set centre again.');return;}
+  zero=raw;angle=0;
+  $('wheel').style.transform='rotate(0deg)';
+  $('out').textContent='0°';
+};
+
+setInterval(async()=>{
+  if(!rx||busy||document.hidden||Date.now()-lastMotion>500)return;
+  busy=true;
+  try{await rx.writeValueWithoutResponse(new TextEncoder().encode(String(Math.round(angle))));}catch(e){}
+  busy=false;
+},50);
+</script>
+</body>
+</html>
