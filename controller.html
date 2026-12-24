@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NanoDrive-64 tilt steering</title>
+<style>
+:root{--bg:#e7ebee;--panel:#fff;--ink:#14202b;--go:#c98f00;--line:#9aa8b4}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#17212b;--panel:#243241;--ink:#eef3f6;--go:#f0b21a;--line:#54687b}}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom);box-sizing:border-box;text-align:center;user-select:none}
+button{font:inherit;color:inherit;background:var(--panel);border:2px solid var(--line);border-radius:10px;padding:10px 14px;margin:4px}
+svg{width:min(45vmin,240px);fill:none;stroke:var(--go);stroke-width:7}
+output{font-size:2rem;font-weight:600}
+#debug{font-size:.8rem;opacity:.65}
+#drive{display:flex;align-items:center;gap:28px}
+#throttleCol{display:flex;flex-direction:column;align-items:center;gap:6px}
+#throttle{-webkit-appearance:slider-vertical;appearance:slider-vertical;width:36px;height:180px;accent-color:var(--go)}
+#throttleCol span{font-size:.75rem;opacity:.7}
+</style>
+</head>
+<body>
+<div id="status" role="status">Not connected</div>
+<div id="drive">
+  <div id="throttleCol">
+    <span>Fwd</span>
+    <input id="throttle" type="range" min="-100" max="100" value="0" step="1" aria-label="Throttle">
+    <span>Rev</span>
+  </div>
+  <div>
+    <svg id="wheel" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><path d="M6 50H94M50 50V94"/></svg>
+    <output id="out">0°</output>
+  </div>
+</div>
+<output id="throttleOut">Throttle: 0%</output>
+<div><button id="connect">Connect car</button><button id="zero">Set centre</button></div>
+<div id="debug">Sensor: waiting for data…</div>
+<script>
+const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const MAX=45, $=id=>document.getElementById(id);
+
+// Response shaping — tune these to taste
+const DEADBAND  = 2;    // degrees of tilt near centre that are ignored entirely
+const TILT_SPAN = 30;   // degrees of phone tilt that map to full steering lock
+const EXPO      = 1.4;  // >1 softens response near centre; 1 = linear; higher = gentler
+
+// One Euro Filter (Casiez et al., 2012): adapts its cutoff to signal speed —
+// heavy smoothing while nearly still (kills hand tremor), light smoothing
+// during fast movement (keeps sharp manoeuvres responsive).
+const MINCUTOFF = 1.0;  // baseline cutoff (Hz) at rest; lower = smoother but more lag when still
+const BETA      = 4.0;  // how fast the cutoff rises with speed; higher = snappier on quick turns
+function makeOneEuro(mincutoff, beta, dcutoff=1.0){
+  let xPrev=null, dxPrev=0, tPrev=null;
+  const alpha=(cutoff,dt)=>{ const tau=1/(2*Math.PI*cutoff); return 1/(1+tau/dt); };
+  return (x,t)=>{
+    if(xPrev===null){xPrev=x; tPrev=t; return x;}
+    const dt=Math.max((t-tPrev)/1000,0.001);
+    tPrev=t;
+    const dx=(x-xPrev)/dt;
+    dxPrev+=alpha(dcutoff,dt)*(dx-dxPrev);
+    const cutoff=mincutoff+beta*Math.abs(dxPrev);
+    xPrev+=alpha(cutoff,dt)*(x-xPrev);
+    return xPrev;
+  };
+}
+const filterTilt=makeOneEuro(MINCUTOFF,BETA);
+
+let rx=null, busy=false, raw=null, zero=null, angle=0, lastMotion=0, motionSeen=false;
+const say=t=>$('status').textContent=t;
+
+const throttleEl=$('throttle');
+throttleEl.oninput=()=>{$('throttleOut').textContent=`Throttle: ${throttleEl.value}%`;};
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){throttleEl.value=0;$('throttleOut').textContent='Throttle: 0%';}  // release on backgrounding
+});
+
+function shape(d){
+  const mag=Math.abs(d)-DEADBAND;
+  if(mag<=0)return 0;                                   // inside the deadband: hold centre
+  const ratio=Math.min(mag,TILT_SPAN)/TILT_SPAN;         // 0..1 across the usable tilt range
+  return Math.sign(d)*Math.pow(ratio,EXPO)*MAX;          // expo curve, scaled to steering limit
+}
+
+function onMotion(e){
+  const g=e.accelerationIncludingGravity;
+  if(!g||g.x===null||Math.hypot(g.x,g.y)<3){
+    $('debug').textContent='Sensor: receiving events, but reading is too flat/weak. Hold the phone more upright.';
+    return;
+  }
+  motionSeen=true;
+  raw=Math.atan2(g.x,g.y)*180/Math.PI;
+  if(zero===null)zero=raw;
+  const d=((zero-raw+540)%360)-180;                  // positive = turned right
+  const dFiltered=filterTilt(d,e.timeStamp);         // speed-adaptive smoothing
+  angle=shape(dFiltered);
+  lastMotion=Date.now();
+  $('wheel').style.transform=`rotate(${angle}deg)`;
+  $('out').textContent=Math.round(angle)+'°';
+  $('debug').textContent=`Sensor: raw ${raw.toFixed(0)}°, centre ${zero.toFixed(0)}°`;
+}
+
+$('connect').onclick=async()=>{
+  try{
+    if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission){
+      if(await DeviceMotionEvent.requestPermission()!=='granted'){say('Motion access denied');return;}
+    }
+    window.addEventListener('devicemotion',onMotion);
+    setTimeout(()=>{ if(!motionSeen) $('debug').textContent='Sensor: no devicemotion events received at all. Check the browser\'s motion/orientation permission for this site, and that Bluetooth/location permission is granted to the app.'; },3000);
+    if(!navigator.bluetooth){say('Web Bluetooth unavailable. Use Chrome over HTTPS.');return;}
+    const device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]}]});
+    device.addEventListener('gattserverdisconnected',()=>{rx=null;say('Disconnected. Tap Connect car.');});
+    say('Connecting…');
+    const server=await device.gatt.connect();
+    rx=await (await server.getPrimaryService(SERVICE)).getCharacteristic(RX);
+    say('Connected. Hold the phone upright, then tap Set centre.');
+  }catch(e){say('Connection failed: '+e.message);}
+};
+$('zero').onclick=()=>{
+  if(raw===null){say('No sensor reading yet — tilt the phone upright first, then tap Set centre again.');return;}
+  zero=raw;angle=0;
+  $('wheel').style.transform='rotate(0deg)';
+  $('out').textContent='0°';
+};
+
+setInterval(async()=>{
+  if(!rx||busy||document.hidden)return;
+  busy=true;
+  const steer=(Date.now()-lastMotion>500)?0:Math.round(angle);  // centre if motion data has gone stale
+  const t=Number(throttleEl.value);
+  try{await rx.writeValueWithoutResponse(new TextEncoder().encode(t+','+steer));}catch(e){}
+  busy=false;
+},50);
+</script>
+</body>
+</html>
