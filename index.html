@@ -23,8 +23,22 @@ output{font-size:2rem;font-weight:600}
 <script>
 const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const MAX=45, $=id=>document.getElementById(id);
+
+// Response shaping — tune these to taste
+const DEADBAND  = 4;    // degrees of tilt near centre that are ignored entirely
+const TILT_SPAN = 30;   // degrees of phone tilt that map to full steering lock
+const EXPO      = 1.7;  // >1 softens response near centre; 1 = linear; higher = gentler
+const SMOOTH    = 0.15; // low-pass coefficient; lower = smoother but slower to respond
+
 let rx=null, busy=false, raw=null, zero=null, angle=0, lastMotion=0, motionSeen=false;
 const say=t=>$('status').textContent=t;
+
+function shape(d){
+  const mag=Math.abs(d)-DEADBAND;
+  if(mag<=0)return 0;                                   // inside the deadband: hold centre
+  const ratio=Math.min(mag,TILT_SPAN)/TILT_SPAN;         // 0..1 across the usable tilt range
+  return Math.sign(d)*Math.pow(ratio,EXPO)*MAX;          // expo curve, scaled to steering limit
+}
 
 function onMotion(e){
   const g=e.accelerationIncludingGravity;
@@ -36,7 +50,8 @@ function onMotion(e){
   raw=Math.atan2(g.x,g.y)*180/Math.PI;
   if(zero===null)zero=raw;
   const d=((zero-raw+540)%360)-180;                  // positive = turned right
-  angle+=0.3*(Math.max(-MAX,Math.min(MAX,d))-angle); // smoothing filter
+  const target=shape(d);
+  angle+=SMOOTH*(target-angle);                      // low-pass filter towards the shaped target
   lastMotion=Date.now();
   $('wheel').style.transform=`rotate(${angle}deg)`;
   $('out').textContent=Math.round(angle)+'°';
